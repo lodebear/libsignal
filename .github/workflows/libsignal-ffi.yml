@@ -1,0 +1,66 @@
+name: Build libsignal FFI archives
+on:
+  push:
+    branches: [lodebear-ffi-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'lodebear/libsignal' && github.ref == 'refs/heads/lodebear-ffi-build'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: ubuntu-24.04
+            platform: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      # Same Bookworm userland and pinned multi-architecture image as the hub build.
+      LINUX_IMAGE: rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
+    steps:
+      - name: Read the packaging branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: publisher
+      - name: Read the exact libsignal source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: signalapp/libsignal
+          ref: 904c8dc8216073b078a5f2f5090e3da8382e6a92 # v0.106.1
+          persist-credentials: false
+          path: upstream
+      - name: Build Linux library or source bundle
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work --env PLATFORM "$LINUX_IMAGE" bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends clang libclang-dev cmake make protobuf-compiler libprotobuf-dev python3 zlib1g-dev zstd
+            bash publisher/packaging/build-libsignal-ffi.sh "$PLATFORM"
+          '
+      - name: Build macOS library
+        if: runner.os == 'macOS'
+        run: |
+          command -v protoc >/dev/null || brew install protobuf
+          command -v cmake >/dev/null || brew install cmake
+          bash publisher/packaging/build-libsignal-ffi.sh "$PLATFORM"
+      - name: Upload checksummed files for manual release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libsignal-0.106.1-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
